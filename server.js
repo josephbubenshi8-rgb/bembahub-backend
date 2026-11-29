@@ -777,10 +777,27 @@ async function translateLongText(text, sourceLang, targetLang) {
 
     // Protect every exact verified word, but send the entire surrounding
     // sentence/section to AI so it can preserve grammar and meaning.
+    const sourceWordCount = tokenizeTranslationChunk(chunk)
+      .filter((token) => WORD_TOKEN_PATTERN.test(token)).length;
     const protectedChunk = protectDictionaryTerms(chunk, dictionary);
     let translatedChunk = "";
 
-    if (protectedChunk.replacements.length) {
+    if (protectedChunk.replacements.length && protectedChunk.replacements.length === sourceWordCount) {
+      // Every word in this section is verified. Restore the dictionary values
+      // directly; do not spend an AI request on text with no untranslated words.
+      translatedChunk = restoreProtectedTerms(protectedChunk.text, protectedChunk.replacements);
+      usedDictionary = true;
+      console.log(`[LONG_TRANSLATION_ALL_WORDS_FROM_DICTIONARY] ${sourceLang}->${targetLang} hits=${protectedChunk.replacements.length}`);
+      db.recordTranslationMemory({
+        sourceText: chunk,
+        targetText: translatedChunk,
+        sourceLang,
+        targetLang,
+        source: "dictionary",
+        userId: null,
+      }).catch((e) => console.error("[long-translation-dictionary-memory-save]", e));
+    } else if (protectedChunk.replacements.length) {
+      // Mixed sections go to AI as complete context, with trusted terms locked.
       const aiOutput = await aiTranslate(protectedChunk.text, sourceLang, targetLang, {
         protectedMarkers: protectedChunk.markers,
       });
