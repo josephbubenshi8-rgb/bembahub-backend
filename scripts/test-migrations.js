@@ -123,21 +123,21 @@ async function main() {
   try {
     await pool.query(
       "INSERT INTO words (en,bm,source_lang,target_lang,status,contrib) " +
-      "VALUES ('knownalpha','Icibemba A','eng','bem','verified','long-translation-batch-test'), " +
-      "('knownbeta','Icibemba B','eng','bem','verified','long-translation-batch-test'), " +
-      "('umuntu','person','bem','eng','verified','long-translation-batch-test')"
+      "VALUES ('bhtestknownalpha2026','Icibemba A','eng','bem','verified','long-translation-batch-test'), " +
+      "('bhtestknownbeta2026','Icibemba B','eng','bem','verified','long-translation-batch-test'), " +
+      "('bhtestbembaword2026','person','bem','eng','verified','long-translation-batch-test')"
     );
     const forward = await findVerifiedWordMatches(
-      ["knownalpha", "unknownword", "knownbeta", "knownalpha"], "eng", "bem"
+      ["bhtestknownalpha2026", "unknownword", "bhtestknownbeta2026", "bhtestknownalpha2026"], "eng", "bem"
     );
-    assert.equal(forward.knownalpha?.translation, "Icibemba A");
-    assert.equal(forward.knownbeta?.translation, "Icibemba B");
+    assert.equal(forward.bhtestknownalpha2026?.translation, "Icibemba A");
+    assert.equal(forward.bhtestknownbeta2026?.translation, "Icibemba B");
     assert.equal(forward.unknownword, undefined);
 
     const reverse = await findVerifiedWordMatches(
-      ["umuntu", "unknownbemba"], "bem", "eng"
+      ["bhtestbembaword2026", "unknownbemba"], "bem", "eng"
     );
-    assert.equal(reverse.umuntu?.translation, "person",
+    assert.equal(reverse.bhtestbembaword2026?.translation, "person",
       "Bemba→English must use the source/target language pair, not fixed en/bm language assumptions");
     assert.equal(reverse.unknownbemba, undefined);
   } finally {
