@@ -720,20 +720,44 @@ async function translateLongText(text, sourceLang, targetLang) {
   if (chunks.length === 1) return null;
 
   console.log(`[LONG_TRANSLATION_START] ${sourceLang}->${targetLang} chunks=${chunks.length} chars=${text.length}`);
-  const translated = [];
 
+  // Fetch all exact verified words and exact section phrases in one bounded
+  // database round-trip. This also tells us whether an old full-page AI cache
+  // must be bypassed to honour newly verified dictionary entries.
+  const lookupTexts = chunks.flatMap((chunk) => [
+    chunk.trim(),
+    ...tokenizeTranslationChunk(chunk).filter((token) => WORD_TOKEN_PATTERN.test(token)),
+  ]);
+  const dictionary = await db.findVerifiedWordMatches(lookupTexts, sourceLang, targetLang);
+  const hasVerifiedMatches = Object.keys(dictionary).length > 0;
+
+  if (!hasVerifiedMatches) {
+    const pageMemoryHit = await db.findTranslationMemory(text, sourceLang, targetLang);
+    if (pageMemoryHit?.translation) {
+      try {
+        requireUsableTranslation(text, pageMemoryHit.translation, "saved long-page translation memory");
+        console.log(`[LONG_TRANSLATION_PAGE_MEMORY_HIT] ${sourceLang}->${targetLang}`);
+        return pageMemoryHit.translation;
+      } catch (qualityError) {
+        console.warn(`[LONG_TRANSLATION_PAGE_MEMORY_REJECTED] ${sourceLang}->${targetLang}; suspicious saved output ignored`);
+        await db.deleteTranslationMemory(text, sourceLang, targetLang);
+      }
+    }
+  } else {
+    console.log(`[LONG_TRANSLATION_PAGE_MEMORY_BYPASSED] verified_dictionary_matches=${Object.keys(dictionary).length}`);
+  }
+
+  const translated = [];
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
-
-    // A verified whole-section phrase is still the strongest possible match.
-    const verifiedChunkHit = await db.findVerifiedWordMatch(chunk, sourceLang, targetLang);
-    if (verifiedChunkHit?.translation) {
+    const exactChunkHit = dictionary[String(chunk).trim().toLowerCase()];
+    if (exactChunkHit?.translation) {
       try {
-        requireUsableTranslation(chunk, verifiedChunkHit.translation, "verified dictionary long-page section");
-        translated.push(verifiedChunkHit.translation);
+        requireUsableTranslation(chunk, exactChunkHit.translation, "verified dictionary long-page section");
+        translated.push(exactChunkHit.translation);
         db.recordTranslationMemory({
           sourceText: chunk,
-          targetText: verifiedChunkHit.translation,
+          targetText: exactChunkHit.translation,
           sourceLang,
           targetLang,
           source: "dictionary",
@@ -746,15 +770,8 @@ async function translateLongText(text, sourceLang, targetLang) {
       }
     }
 
-    // Find exact verified words in one batch, then protect them while AI sees
-    // the complete sentence/paragraph. This keeps grammar and context intact
-    // without allowing a provider to rewrite trusted dictionary translations.
-    const sourceTokens = tokenizeTranslationChunk(chunk);
-    const dictionary = await db.findVerifiedWordMatches(
-      sourceTokens.filter((token) => WORD_TOKEN_PATTERN.test(token)),
-      sourceLang,
-      targetLang
-    );
+    // Protect every exact verified word, but send the entire surrounding
+    // sentence/section to AI so it can preserve grammar and meaning.
     const protectedChunk = protectDictionaryTerms(chunk, dictionary);
     let translatedChunk = "";
 
@@ -764,10 +781,17 @@ async function translateLongText(text, sourceLang, targetLang) {
       });
       translatedChunk = restoreProtectedTerms(aiOutput, protectedChunk.replacements);
       console.log(`[LONG_TRANSLATION_VERIFIED_WORDS_PROTECTED] ${sourceLang}->${targetLang} hits=${protectedChunk.replacements.length}`);
+      db.recordTranslationMemory({
+        sourceText: chunk,
+        targetText: translatedChunk,
+        sourceLang,
+        targetLang,
+        source: "ai_long_section",
+        userId: null,
+      }).catch((e) => console.error("[long-translation-memory-save]", e));
     } else {
-      // Reuse exact saved section translations only when no verified word in
-      // the section needs protection. A memory hit must never bypass a fresh
-      // verified dictionary match.
+      // Reuse saved section translations only when no verified word in this
+      // section needs protection. A cache hit must not bypass dictionary data.
       const memoryHit = await db.findTranslationMemory(chunk, sourceLang, targetLang);
       if (memoryHit?.translation) {
         try {
@@ -851,20 +875,6 @@ app.post("/translate", optionalAuth, rateLimit("translate", 60, 60_000), asyncRo
     }
   }
 
-  // Translation memory stores complete sentences, paragraphs and page-sized translations.
-  // It is checked only after an exact verified dictionary match.
-  const memoryHit = await db.findTranslationMemory(text, sourceLang, targetLang);
-  if (memoryHit) {
-    try {
-      requireUsableTranslation(text, memoryHit.translation, "saved translation memory");
-      console.log(`[TRANSLATION_MEMORY_HIT] ${sourceLang}->${targetLang}`);
-      return res.json(memoryHit);
-    } catch (qualityError) {
-      console.warn(`[TRANSLATION_MEMORY_QUALITY_REJECTED] ${sourceLang}->${targetLang}; suspicious saved output ignored`);
-      await db.deleteTranslationMemory(text, sourceLang, targetLang);
-    }
-  }
-
   if (text.length > LONG_TRANSLATION_CHARS) {
     try {
       const pageTranslation = await translateLongText(text, sourceLang, targetLang);
@@ -889,6 +899,20 @@ app.post("/translate", optionalAuth, rateLimit("translate", 60, 60_000), asyncRo
       if (e instanceof QuotaExceededError) return sendQuotaResponse(res, e);
       console.error("[LONG_TRANSLATION_FAILED]", e);
       return res.status(503).json({ error: "Long-page translation is temporarily unavailable. Please try again shortly." });
+    }
+  }
+
+  // Short-text translation memory is checked after the long-text path, because
+  // long text must first check whether newly verified dictionary words exist.
+  const memoryHit = await db.findTranslationMemory(text, sourceLang, targetLang);
+  if (memoryHit) {
+    try {
+      requireUsableTranslation(text, memoryHit.translation, "saved translation memory");
+      console.log(`[TRANSLATION_MEMORY_HIT] ${sourceLang}->${targetLang}`);
+      return res.json(memoryHit);
+    } catch (qualityError) {
+      console.warn(`[TRANSLATION_MEMORY_QUALITY_REJECTED] ${sourceLang}->${targetLang}; suspicious saved output ignored`);
+      await db.deleteTranslationMemory(text, sourceLang, targetLang);
     }
   }
 
