@@ -731,7 +731,7 @@ async function translateLongText(text, sourceLang, targetLang) {
   const dictionary = await db.findVerifiedWordMatches(lookupTexts, sourceLang, targetLang);
   const hasVerifiedMatches = Object.keys(dictionary).length > 0;
 
-  const pageMemoryHit = await db.findTranslationMemory(text, sourceLang, targetLang);
+  const pageMemoryHit = await db.findTranslationMemory(text, sourceLang, targetLang, { touch: false });
   if (pageMemoryHit?.translation) {
     try {
       requireUsableTranslation(text, pageMemoryHit.translation, "saved long-page translation memory");
