@@ -739,7 +739,7 @@ async function translateLongText(text, sourceLang, targetLang) {
         preservesVerifiedDictionaryTranslations(chunks, pageMemoryHit.translation, dictionary);
       if (dictionarySafe) {
         console.log(`[LONG_TRANSLATION_PAGE_MEMORY_HIT] ${sourceLang}->${targetLang} dictionary_matches=${Object.keys(dictionary).length}`);
-        return pageMemoryHit.translation;
+        return { translation: pageMemoryHit.translation, source: "memory" };
       }
       console.log(`[LONG_TRANSLATION_PAGE_MEMORY_BYPASSED] newly verified dictionary terms were missing`);
     } catch (qualityError) {
@@ -749,6 +749,9 @@ async function translateLongText(text, sourceLang, targetLang) {
   }
 
   const translated = [];
+  let usedAI = false;
+  let usedDictionary = false;
+  let usedMemory = false;
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
     const exactChunkHit = dictionary[String(chunk).trim().toLowerCase()];
@@ -756,6 +759,7 @@ async function translateLongText(text, sourceLang, targetLang) {
       try {
         requireUsableTranslation(chunk, exactChunkHit.translation, "verified dictionary long-page section");
         translated.push(exactChunkHit.translation);
+        usedDictionary = true;
         db.recordTranslationMemory({
           sourceText: chunk,
           targetText: exactChunkHit.translation,
@@ -781,6 +785,8 @@ async function translateLongText(text, sourceLang, targetLang) {
         protectedMarkers: protectedChunk.markers,
       });
       translatedChunk = restoreProtectedTerms(aiOutput, protectedChunk.replacements);
+      usedAI = true;
+      usedDictionary = true;
       console.log(`[LONG_TRANSLATION_VERIFIED_WORDS_PROTECTED] ${sourceLang}->${targetLang} hits=${protectedChunk.replacements.length}`);
       db.recordTranslationMemory({
         sourceText: chunk,
@@ -798,6 +804,7 @@ async function translateLongText(text, sourceLang, targetLang) {
         try {
           requireUsableTranslation(chunk, memoryHit.translation, "cached long-page section");
           translatedChunk = memoryHit.translation;
+          usedMemory = true;
           console.log(`[LONG_TRANSLATION_MEMORY_HIT] ${i + 1}/${chunks.length}`);
         } catch (qualityError) {
           console.warn(`[LONG_TRANSLATION_MEMORY_QUALITY_REJECTED] ${sourceLang}->${targetLang}; chunk=${i + 1}/${chunks.length}`);
@@ -811,6 +818,7 @@ async function translateLongText(text, sourceLang, targetLang) {
           try {
             requireUsableTranslation(chunk, cachedHit.translation, "cached dictionary long-page section");
             translatedChunk = cachedHit.translation;
+            usedAI = true;
             console.log(`[LONG_TRANSLATION_CACHED_SECTION_HIT] ${i + 1}/${chunks.length}`);
           } catch (qualityError) {
             console.warn(`[LONG_TRANSLATION_CACHED_SECTION_REJECTED] ${sourceLang}->${targetLang}; chunk=${i + 1}/${chunks.length}`);
@@ -820,6 +828,7 @@ async function translateLongText(text, sourceLang, targetLang) {
 
       if (!translatedChunk) {
         translatedChunk = await aiTranslate(chunk, sourceLang, targetLang);
+        usedAI = true;
         if (!translatedChunk) throw new Error("Empty translation returned for page section " + (i + 1));
         db.recordTranslationMemory({
           sourceText: chunk,
@@ -837,7 +846,10 @@ async function translateLongText(text, sourceLang, targetLang) {
     console.log(`[LONG_TRANSLATION_PROGRESS] ${i + 1}/${chunks.length}`);
   }
 
-  return translated.join("\n\n");
+  return {
+    translation: translated.join("\n\n"),
+    source: usedAI ? "ai" : usedDictionary ? "dictionary" : usedMemory ? "memory" : "ai",
+  };
 }
 
 app.post("/translate", optionalAuth, rateLimit("translate", 60, 60_000), asyncRoute(async (req, res) => {
@@ -878,22 +890,29 @@ app.post("/translate", optionalAuth, rateLimit("translate", 60, 60_000), asyncRo
 
   if (text.length > LONG_TRANSLATION_CHARS) {
     try {
-      const pageTranslation = await translateLongText(text, sourceLang, targetLang);
-      if (pageTranslation) {
+      const pageResult = await translateLongText(text, sourceLang, targetLang);
+      if (pageResult?.translation) {
+        const pageTranslation = pageResult.translation;
         // Validate the complete assembled page as a final safety net. If any
         // cache/provider chunk slipped through, return a clean error instead
         // of presenting clearly corrupted text as a successful translation.
         requireUsableTranslation(text, pageTranslation, "assembled long-page translation");
         // Long-page AI output belongs in translation memory, not the word dictionary.
+        // Recording once here also counts an accepted page-cache hit exactly once.
         db.recordTranslationMemory({
           sourceText: text.trim(), targetText: pageTranslation,
           sourceLang, targetLang, source: "ai_long_page",
           userId: req.user ? req.user.id : null,
         }).catch((e) => console.error("[long-page-memory-save]", e));
+        const source = pageResult.source || "ai";
         return res.json({
           translation: pageTranslation,
-          source: "ai",
-          label: "AI Translation — page translated in smaller sections and saved to translation memory."
+          source,
+          label: source === "memory"
+            ? "Saved translation — BembaHub translation memory."
+            : source === "dictionary"
+              ? "Verified dictionary translation — BembaHub."
+              : "AI Translation — page translated in context-aware sections and saved to translation memory."
         });
       }
     } catch (e) {
