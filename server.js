@@ -9,6 +9,7 @@ import { GoogleGenAI } from "@google/genai";
 import readline from "node:readline";
 
 import * as db from "./db.js";
+import { WORD_TOKEN_PATTERN, tokenizeTranslationChunk, protectDictionaryTerms, restoreProtectedTerms, validateProtectedMarkers } from "./translation-text.js";
 import { signToken, requireAuth, requireRole, optionalAuth, publicUser } from "./auth.js";
 import { sendPasswordResetEmail } from "./mailer.js";
 import { LANGUAGES, LANG_CODES, isValidLang } from "./db.js";
@@ -423,7 +424,7 @@ function requireUsableTranslation(sourceText, translatedText, provider) {
   }
   return clean;
 }
-async function callGroqTranslation(text, sourceName, targetName, label) {
+async function callGroqTranslation(text, sourceName, targetName, label, extraInstruction = "") {
   if (!process.env.GROQ_API_KEY) throw new Error("Groq backup provider is not configured.");
 
   const controller = new AbortController();
@@ -442,7 +443,7 @@ async function callGroqTranslation(text, sourceName, targetName, label) {
         messages: [
           {
             role: "system",
-            content: `You are a careful translator for BembaHub. Translate the complete input from ${sourceName} into fluent, natural ${targetName} as used in Zambia. This is translation, not summarization or commentary. Preserve every idea and sentence in the original order; do not omit, invent, repeat, or pad content. Keep names, dates, numbers, Bible book names, chapter-and-verse references, quotations, headings, lists, and paragraph breaks faithful to the source. Translate ordinary prose rather than leaving English sentences unchanged. Keep proper names and references intact when appropriate. When translating into Bemba, use standard written Northern Province Icibemba, especially the variety associated with Kasama and nearby Mungwi. Do not substitute Nyanja or mix languages; prefer established natural Bemba wording. For other target languages, use their standard written form. If a phrase is genuinely ambiguous, choose the most contextually faithful wording rather than fabricating details. Return only the translated text, with no preface, labels, notes, or explanation.`,
+            content: `You are a careful translator for BembaHub. Translate the complete input from ${sourceName} into fluent, natural ${targetName} as used in Zambia. This is translation, not summarization or commentary. Preserve every idea and sentence in the original order; do not omit, invent, repeat, or pad content. Keep names, dates, numbers, Bible book names, chapter-and-verse references, quotations, headings, lists, and paragraph breaks faithful to the source. Translate ordinary prose rather than leaving English sentences unchanged. Keep proper names and references intact when appropriate. When translating into Bemba, use standard written Northern Province Icibemba, especially the variety associated with Kasama and nearby Mungwi. Do not substitute Nyanja or mix languages; prefer established natural Bemba wording. For other target languages, use their standard written form. If a phrase is genuinely ambiguous, choose the most contextually faithful wording rather than fabricating details. Return only the translated text, with no preface, labels, notes, or explanation.${extraInstruction}`,
           },
           { role: "user", content: text },
         ],
@@ -464,7 +465,7 @@ async function callGroqTranslation(text, sourceName, targetName, label) {
   }
 }
 
-async function callOpenRouterTranslation(text, sourceName, targetName, label) {
+async function callOpenRouterTranslation(text, sourceName, targetName, label, extraInstruction = "") {
   if (!process.env.OPENROUTER_API_KEY) throw new Error("OpenRouter backup provider is not configured.");
 
   const controller = new AbortController();
@@ -484,7 +485,7 @@ async function callOpenRouterTranslation(text, sourceName, targetName, label) {
         messages: [
           {
             role: "system",
-            content: `You are a careful translator for BembaHub. Translate the complete input from ${sourceName} into fluent, natural ${targetName} as used in Zambia. This is translation, not summarization or commentary. Preserve every idea and sentence in the original order; do not omit, invent, repeat, or pad content. Keep names, dates, numbers, Bible book names, chapter-and-verse references, quotations, headings, lists, and paragraph breaks faithful to the source. Translate ordinary prose rather than leaving English sentences unchanged. Keep proper names and references intact when appropriate. When translating into Bemba, use standard written Northern Province Icibemba, especially the variety associated with Kasama and nearby Mungwi. Do not substitute Nyanja or mix languages; prefer established natural Bemba wording. For other target languages, use their standard written form. If a phrase is genuinely ambiguous, choose the most contextually faithful wording rather than fabricating details. Return only the translated text, with no preface, labels, notes, or explanation.`,
+            content: `You are a careful translator for BembaHub. Translate the complete input from ${sourceName} into fluent, natural ${targetName} as used in Zambia. This is translation, not summarization or commentary. Preserve every idea and sentence in the original order; do not omit, invent, repeat, or pad content. Keep names, dates, numbers, Bible book names, chapter-and-verse references, quotations, headings, lists, and paragraph breaks faithful to the source. Translate ordinary prose rather than leaving English sentences unchanged. Keep proper names and references intact when appropriate. When translating into Bemba, use standard written Northern Province Icibemba, especially the variety associated with Kasama and nearby Mungwi. Do not substitute Nyanja or mix languages; prefer established natural Bemba wording. For other target languages, use their standard written form. If a phrase is genuinely ambiguous, choose the most contextually faithful wording rather than fabricating details. Return only the translated text, with no preface, labels, notes, or explanation.${extraInstruction}`,
           },
           { role: "user", content: text },
         ],
@@ -506,7 +507,7 @@ async function callOpenRouterTranslation(text, sourceName, targetName, label) {
   }
 }
 
-async function callMistralTranslation(text, sourceName, targetName, label) {
+async function callMistralTranslation(text, sourceName, targetName, label, extraInstruction = "") {
   if (!process.env.MISTRAL_API_KEY) throw new Error("Mistral backup provider is not configured.");
 
   const controller = new AbortController();
@@ -524,7 +525,7 @@ async function callMistralTranslation(text, sourceName, targetName, label) {
         messages: [
           {
             role: "system",
-            content: `You are a careful translator for BembaHub. Translate the complete input from ${sourceName} into fluent, natural ${targetName} as used in Zambia. This is translation, not summarization or commentary. Preserve every idea and sentence in the original order; do not omit, invent, repeat, or pad content. Keep names, dates, numbers, Bible book names, chapter-and-verse references, quotations, headings, lists, and paragraph breaks faithful to the source. Translate ordinary prose rather than leaving English sentences unchanged. Keep proper names and references intact when appropriate. When translating into Bemba, use standard written Northern Province Icibemba, especially the variety associated with Kasama and nearby Mungwi. Do not substitute Nyanja or mix languages; prefer established natural Bemba wording. For other target languages, use their standard written form. If a phrase is genuinely ambiguous, choose the most contextually faithful wording rather than fabricating details. Return only the translated text, with no preface, labels, notes, or explanation.`,
+            content: `You are a careful translator for BembaHub. Translate the complete input from ${sourceName} into fluent, natural ${targetName} as used in Zambia. This is translation, not summarization or commentary. Preserve every idea and sentence in the original order; do not omit, invent, repeat, or pad content. Keep names, dates, numbers, Bible book names, chapter-and-verse references, quotations, headings, lists, and paragraph breaks faithful to the source. Translate ordinary prose rather than leaving English sentences unchanged. Keep proper names and references intact when appropriate. When translating into Bemba, use standard written Northern Province Icibemba, especially the variety associated with Kasama and nearby Mungwi. Do not substitute Nyanja or mix languages; prefer established natural Bemba wording. For other target languages, use their standard written form. If a phrase is genuinely ambiguous, choose the most contextually faithful wording rather than fabricating details. Return only the translated text, with no preface, labels, notes, or explanation.${extraInstruction}`,
           },
           { role: "user", content: text },
         ],
@@ -546,7 +547,7 @@ async function callMistralTranslation(text, sourceName, targetName, label) {
   }
 }
 
-async function callHuggingFaceTranslation(text, sourceName, targetName, label) {
+async function callHuggingFaceTranslation(text, sourceName, targetName, label, extraInstruction = "") {
   if (!process.env.HF_TOKEN) throw new Error("Hugging Face Inference Providers backup is not configured.");
 
   const controller = new AbortController();
@@ -565,7 +566,7 @@ async function callHuggingFaceTranslation(text, sourceName, targetName, label) {
         messages: [
           {
             role: "system",
-            content: `You are a careful translator for BembaHub. Translate the complete input from ${sourceName} into fluent, natural ${targetName} as used in Zambia. This is translation, not summarization or commentary. Preserve every idea and sentence in the original order; do not omit, invent, repeat, or pad content. Keep names, dates, numbers, Bible book names, chapter-and-verse references, quotations, headings, lists, and paragraph breaks faithful to the source. Translate ordinary prose rather than leaving English sentences unchanged. Keep proper names and references intact when appropriate. When translating into Bemba, use standard written Northern Province Icibemba, especially the variety associated with Kasama and nearby Mungwi. Do not substitute Nyanja or mix languages; prefer established natural Bemba wording. For other target languages, use their standard written form. If a phrase is genuinely ambiguous, choose the most contextually faithful wording rather than fabricating details. Return only the translated text, with no preface, labels, notes, or explanation.`,
+            content: `You are a careful translator for BembaHub. Translate the complete input from ${sourceName} into fluent, natural ${targetName} as used in Zambia. This is translation, not summarization or commentary. Preserve every idea and sentence in the original order; do not omit, invent, repeat, or pad content. Keep names, dates, numbers, Bible book names, chapter-and-verse references, quotations, headings, lists, and paragraph breaks faithful to the source. Translate ordinary prose rather than leaving English sentences unchanged. Keep proper names and references intact when appropriate. When translating into Bemba, use standard written Northern Province Icibemba, especially the variety associated with Kasama and nearby Mungwi. Do not substitute Nyanja or mix languages; prefer established natural Bemba wording. For other target languages, use their standard written form. If a phrase is genuinely ambiguous, choose the most contextually faithful wording rather than fabricating details. Return only the translated text, with no preface, labels, notes, or explanation.${extraInstruction}`,
           },
           { role: "user", content: text },
         ],
@@ -587,7 +588,7 @@ async function callHuggingFaceTranslation(text, sourceName, targetName, label) {
   }
 }
 
-async function callCloudflareWorkersAITranslation(text, sourceName, targetName, label) {
+async function callCloudflareWorkersAITranslation(text, sourceName, targetName, label, extraInstruction = "") {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
   const apiToken = process.env.CLOUDFLARE_API_TOKEN;
   if (!accountId || !apiToken) throw new Error("Cloudflare Workers AI backup is not configured.");
@@ -603,7 +604,7 @@ async function callCloudflareWorkersAITranslation(text, sourceName, targetName, 
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        prompt: `Translate the following text from ${sourceName} into natural ${targetName}. Preserve meaning, names, tone, and paragraph breaks. Return only the translation, with no explanation.\n\n${text}`,
+        prompt: `Translate the following text from ${sourceName} into natural ${targetName}. Preserve meaning, names, tone, and paragraph breaks. Return only the translation, with no explanation.${extraInstruction}\n\n${text}`,
         max_tokens: 2048,
       }),
       signal: controller.signal,
@@ -653,7 +654,7 @@ async function readPreferredAIProvider() {
   return preferredAIProvider;
 }
 
-async function callSelectedAIProvider(provider, text, srcLang, tgtLang, label, prompt) {
+async function callSelectedAIProvider(provider, text, srcLang, tgtLang, label, prompt, extraInstruction = "") {
   const srcName = LANGUAGES[srcLang], tgtName = LANGUAGES[tgtLang];
   switch (provider) {
     case "gemini": {
@@ -664,24 +665,28 @@ async function callSelectedAIProvider(provider, text, srcLang, tgtLang, label, p
       return requireUsableTranslation(text, response.text, "Gemini");
     }
     case "groq":
-      return requireUsableTranslation(text, await callGroqTranslation(text, srcName, tgtName, label), "Groq");
+      return requireUsableTranslation(text, await callGroqTranslation(text, srcName, tgtName, label, extraInstruction), "Groq");
     case "openrouter":
-      return requireUsableTranslation(text, await callOpenRouterTranslation(text, srcName, tgtName, label), "OpenRouter");
+      return requireUsableTranslation(text, await callOpenRouterTranslation(text, srcName, tgtName, label, extraInstruction), "OpenRouter");
     case "mistral":
-      return requireUsableTranslation(text, await callMistralTranslation(text, srcName, tgtName, label), "Mistral");
+      return requireUsableTranslation(text, await callMistralTranslation(text, srcName, tgtName, label, extraInstruction), "Mistral");
     case "huggingface":
-      return requireUsableTranslation(text, await callHuggingFaceTranslation(text, srcName, tgtName, label), "Hugging Face");
+      return requireUsableTranslation(text, await callHuggingFaceTranslation(text, srcName, tgtName, label, extraInstruction), "Hugging Face");
     case "cloudflare":
-      return requireUsableTranslation(text, await callCloudflareWorkersAITranslation(text, srcName, tgtName, label), "Cloudflare Workers AI");
+      return requireUsableTranslation(text, await callCloudflareWorkersAITranslation(text, srcName, tgtName, label, extraInstruction), "Cloudflare Workers AI");
     default:
       throw new Error("Unknown AI translation provider.");
   }
 }
 
-async function aiTranslate(text, srcLang, tgtLang) {
+async function aiTranslate(text, srcLang, tgtLang, options = {}) {
   const srcName = LANGUAGES[srcLang], tgtName = LANGUAGES[tgtLang];
+  const protectedMarkers = Array.isArray(options.protectedMarkers) ? options.protectedMarkers : [];
+  const placeholderInstruction = protectedMarkers.length
+    ? ` IMPORTANT: The source contains protected dictionary placeholders: ${protectedMarkers.join(", ")}. Copy every placeholder exactly once, unchanged, and in the original order. Do not translate, remove, duplicate, or move any placeholder.`
+    : "";
   const dialectInstruction = tgtLang === "bem" ? " Translate into natural, standard written Northern Province Icibemba, especially usage associated with Kasama and Mungwi. Preserve every meaning unit from the source, including who does what, tense, time, destination, reason, need, and purpose. Use established Icibemba grammar and vocabulary, not word-for-word English structure. Never substitute Nyanja or mix languages. Do not invent words, add details, omit meaning, repeat phrases, or produce circular/meaningless wording. Silently check the result for completeness, natural phrasing, repetition, and faithfulness before answering. If uncertain about a phrase, choose the clearest natural Icibemba wording rather than fabricating one." : "";
-  const prompt = `Translate the following ${srcName} text into natural ${tgtName}.${dialectInstruction} Preserve paragraph breaks. Return only the translation, nothing else. Do not include explanations, labels, confidence claims, or the source text unless explicitly requested.\n\n${text}`;
+  const prompt = `Translate the following ${srcName} text into natural ${tgtName}.${dialectInstruction}${placeholderInstruction} Preserve paragraph breaks. Return only the translation, nothing else. Do not include explanations, labels, confidence claims, or the source text unless explicitly requested.\n\n${text}`;
   const label = `${srcLang}->${tgtLang} (${text.length} chars)`;
   const selected = await readPreferredAIProvider();
   const order = selected === "auto"
@@ -695,13 +700,15 @@ async function aiTranslate(text, srcLang, tgtLang) {
     const provider = configured[index];
     const providerStartedAt = Date.now();
     try {
-      const translation = await callSelectedAIProvider(provider, text, srcLang, tgtLang, label, prompt);
+      const translation = await callSelectedAIProvider(provider, text, srcLang, tgtLang, label, prompt, placeholderInstruction);
+      if (protectedMarkers.length && !validateProtectedMarkers(translation, protectedMarkers)) {
+        throw new Error("Provider did not preserve all verified dictionary placeholders.");
+      }
       console.log(`[AI_PROVIDER_SUCCESS] provider=${provider} duration_ms=${Date.now() - providerStartedAt} ${label}`);
       return translation;
     } catch (err) {
       lastError = err;
       console.warn(`[AI_PROVIDER_FAILED] provider=${provider} duration_ms=${Date.now() - providerStartedAt} ${label}: ${err.message}`);
-
     }
   }
   console.error(`[AI_FAILOVER_FAILED] configured providers exhausted for ${srcLang}->${tgtLang}`);
@@ -718,7 +725,7 @@ async function translateLongText(text, sourceLang, targetLang) {
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
 
-    // Trusted exact dictionary entries outrank any older AI-generated cache.
+    // A verified whole-section phrase is still the strongest possible match.
     const verifiedChunkHit = await db.findVerifiedWordMatch(chunk, sourceLang, targetLang);
     if (verifiedChunkHit?.translation) {
       try {
@@ -732,51 +739,76 @@ async function translateLongText(text, sourceLang, targetLang) {
           source: "dictionary",
           userId: null,
         }).catch((e) => console.error("[long-translation-dictionary-memory-save]", e));
-        console.log(`[LONG_TRANSLATION_VERIFIED_DICTIONARY_HIT] ${i + 1}/${chunks.length}`);
+        console.log(`[LONG_TRANSLATION_VERIFIED_SECTION_HIT] ${i + 1}/${chunks.length}`);
         continue;
       } catch (qualityError) {
         console.warn(`[LONG_TRANSLATION_DICTIONARY_QUALITY_REJECTED] ${sourceLang}->${targetLang}; chunk=${i + 1}/${chunks.length}`);
       }
     }
 
-    const memoryHit = await db.findTranslationMemory(chunk, sourceLang, targetLang);
-    if (memoryHit?.translation) {
-      try {
-        requireUsableTranslation(chunk, memoryHit.translation, "cached long-page section");
-        translated.push(memoryHit.translation);
-        console.log(`[LONG_TRANSLATION_MEMORY_HIT] ${i + 1}/${chunks.length}`);
-        continue;
-      } catch (qualityError) {
-        console.warn(`[LONG_TRANSLATION_MEMORY_QUALITY_REJECTED] ${sourceLang}->${targetLang}; chunk=${i + 1}/${chunks.length}`);
-        await db.deleteTranslationMemory(chunk, sourceLang, targetLang);
-      }
-    }
-
-    const chunkHit = await db.findWordMatch(chunk, sourceLang, targetLang, { skipVerified: true });
-    if (chunkHit?.translation) {
-      try {
-        requireUsableTranslation(chunk, chunkHit.translation, "dictionary long-page section");
-        translated.push(chunkHit.translation);
-        console.log(`[LONG_TRANSLATION_DICTIONARY_HIT] ${i + 1}/${chunks.length}`);
-        continue;
-      } catch (qualityError) {
-        console.warn(`[LONG_TRANSLATION_DICTIONARY_QUALITY_REJECTED] ${sourceLang}->${targetLang}; chunk=${i + 1}/${chunks.length}`);
-      }
-    }
-
-    const result = await aiTranslate(chunk, sourceLang, targetLang);
-    if (!result) throw new Error("Empty translation returned for page section " + (i + 1));
-
-    translated.push(result);
-    db.recordTranslationMemory({
-      sourceText: chunk,
-      targetText: result,
+    // Find exact verified words in one batch, then protect them while AI sees
+    // the complete sentence/paragraph. This keeps grammar and context intact
+    // without allowing a provider to rewrite trusted dictionary translations.
+    const sourceTokens = tokenizeTranslationChunk(chunk);
+    const dictionary = await db.findVerifiedWordMatches(
+      sourceTokens.filter((token) => WORD_TOKEN_PATTERN.test(token)),
       sourceLang,
-      targetLang,
-      source: "ai_long_section",
-      userId: null,
-    }).catch((e) => console.error("[long-translation-memory-save]", e));
+      targetLang
+    );
+    const protectedChunk = protectDictionaryTerms(chunk, dictionary);
+    let translatedChunk = "";
 
+    if (protectedChunk.replacements.length) {
+      const aiOutput = await aiTranslate(protectedChunk.text, sourceLang, targetLang, {
+        protectedMarkers: protectedChunk.markers,
+      });
+      translatedChunk = restoreProtectedTerms(aiOutput, protectedChunk.replacements);
+      console.log(`[LONG_TRANSLATION_VERIFIED_WORDS_PROTECTED] ${sourceLang}->${targetLang} hits=${protectedChunk.replacements.length}`);
+    } else {
+      // Reuse exact saved section translations only when no verified word in
+      // the section needs protection. A memory hit must never bypass a fresh
+      // verified dictionary match.
+      const memoryHit = await db.findTranslationMemory(chunk, sourceLang, targetLang);
+      if (memoryHit?.translation) {
+        try {
+          requireUsableTranslation(chunk, memoryHit.translation, "cached long-page section");
+          translatedChunk = memoryHit.translation;
+          console.log(`[LONG_TRANSLATION_MEMORY_HIT] ${i + 1}/${chunks.length}`);
+        } catch (qualityError) {
+          console.warn(`[LONG_TRANSLATION_MEMORY_QUALITY_REJECTED] ${sourceLang}->${targetLang}; chunk=${i + 1}/${chunks.length}`);
+          await db.deleteTranslationMemory(chunk, sourceLang, targetLang);
+        }
+      }
+
+      if (!translatedChunk) {
+        const cachedHit = await db.findWordMatch(chunk, sourceLang, targetLang, { skipVerified: true });
+        if (cachedHit?.translation) {
+          try {
+            requireUsableTranslation(chunk, cachedHit.translation, "cached dictionary long-page section");
+            translatedChunk = cachedHit.translation;
+            console.log(`[LONG_TRANSLATION_CACHED_SECTION_HIT] ${i + 1}/${chunks.length}`);
+          } catch (qualityError) {
+            console.warn(`[LONG_TRANSLATION_CACHED_SECTION_REJECTED] ${sourceLang}->${targetLang}; chunk=${i + 1}/${chunks.length}`);
+          }
+        }
+      }
+
+      if (!translatedChunk) {
+        translatedChunk = await aiTranslate(chunk, sourceLang, targetLang);
+        if (!translatedChunk) throw new Error("Empty translation returned for page section " + (i + 1));
+        db.recordTranslationMemory({
+          sourceText: chunk,
+          targetText: translatedChunk,
+          sourceLang,
+          targetLang,
+          source: "ai_long_section",
+          userId: null,
+        }).catch((e) => console.error("[long-translation-memory-save]", e));
+      }
+    }
+
+    if (!translatedChunk) throw new Error("Empty translation returned for page section " + (i + 1));
+    translated.push(translatedChunk);
     console.log(`[LONG_TRANSLATION_PROGRESS] ${i + 1}/${chunks.length}`);
   }
 
@@ -841,10 +873,7 @@ app.post("/translate", optionalAuth, rateLimit("translate", 60, 60_000), asyncRo
         // cache/provider chunk slipped through, return a clean error instead
         // of presenting clearly corrupted text as a successful translation.
         requireUsableTranslation(text, pageTranslation, "assembled long-page translation");
-        db.recordTranslationUsage({
-          en: text.trim(), bm: pageTranslation, sourceLang, targetLang,
-          source: "ai_long_page", userId: req.user ? req.user.id : null
-        }).catch((e) => console.error("[long-page-usage-save]", e));
+        // Long-page AI output belongs in translation memory, not the word dictionary.
         db.recordTranslationMemory({
           sourceText: text.trim(), targetText: pageTranslation,
           sourceLang, targetLang, source: "ai_long_page",
