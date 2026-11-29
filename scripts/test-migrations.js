@@ -81,12 +81,12 @@ assert.equal(
 );
 assert.equal(
   preservesVerifiedDictionaryTranslations(
-    ["Water is clean. Water is needed."],
-    "Amenshi is needed. Amenshi is clean.",
-    cacheDictionary
+    ["Water then food."],
+    "Ifilyo then Amenshi.",
+    { water: { translation: "Amenshi" }, food: { translation: "Ifilyo" } }
   ),
   false,
-  "a cached translation with dictionary terms in a different order must be bypassed"
+  "a cached translation with different dictionary terms in a different order must be bypassed"
 );
 
 
