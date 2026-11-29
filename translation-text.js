@@ -100,7 +100,7 @@ export function preservesVerifiedDictionaryTranslations(sourceChunks, translated
   for (const term of required) {
     const index = findWholeTermInOrder(target, term, cursor);
     if (index < 0) return false;
-    cursor = index + String(term).normalize("NFKC").length;
+    cursor = index + String(term).normalize("NFKC").toLocaleLowerCase().length;
   }
   return true;
 }
