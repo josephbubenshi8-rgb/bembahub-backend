@@ -14,6 +14,7 @@ import {
   protectDictionaryTerms,
   restoreProtectedTerms,
   validateProtectedMarkers,
+  preservesVerifiedDictionaryTranslations,
 } from "../translation-text.js";
 
 // Context-preserving dictionary placeholders must survive AI translation
@@ -43,6 +44,35 @@ assert.throws(
   () => restoreProtectedTerms(protectedSample.markers[0], protectedSample.replacements),
   /did not preserve every verified dictionary placeholder/,
   "incomplete provider output must never silently lose a verified word"
+);
+
+const cacheDictionary = { water: { translation: "Amenshi" } };
+assert.equal(
+  preservesVerifiedDictionaryTranslations(
+    ["Water is clean. Water is needed."],
+    "Amenshi is clean. Amenshi is needed.",
+    cacheDictionary
+  ),
+  true,
+  "a cached page is reusable when every verified translation appears in order"
+);
+assert.equal(
+  preservesVerifiedDictionaryTranslations(
+    ["Water is clean. Water is needed."],
+    "Water is clean. Water is needed.",
+    cacheDictionary
+  ),
+  false,
+  "an old AI-only cache must be bypassed when it lacks verified dictionary words"
+);
+assert.equal(
+  preservesVerifiedDictionaryTranslations(
+    ["Water is clean."],
+    "The Amenshiwe is clean.",
+    cacheDictionary
+  ),
+  false,
+  "a dictionary translation inside a different word must not count as a cache match"
 );
 
 
