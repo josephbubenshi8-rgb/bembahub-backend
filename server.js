@@ -9,7 +9,7 @@ import { GoogleGenAI } from "@google/genai";
 import readline from "node:readline";
 
 import * as db from "./db.js";
-import { WORD_TOKEN_PATTERN, tokenizeTranslationChunk, protectDictionaryTerms, restoreProtectedTerms, validateProtectedMarkers } from "./translation-text.js";
+import { WORD_TOKEN_PATTERN, tokenizeTranslationChunk, protectDictionaryTerms, restoreProtectedTerms, validateProtectedMarkers, preservesVerifiedDictionaryTranslations } from "./translation-text.js";
 import { signToken, requireAuth, requireRole, optionalAuth, publicUser } from "./auth.js";
 import { sendPasswordResetEmail } from "./mailer.js";
 import { LANGUAGES, LANG_CODES, isValidLang } from "./db.js";
@@ -731,20 +731,21 @@ async function translateLongText(text, sourceLang, targetLang) {
   const dictionary = await db.findVerifiedWordMatches(lookupTexts, sourceLang, targetLang);
   const hasVerifiedMatches = Object.keys(dictionary).length > 0;
 
-  if (!hasVerifiedMatches) {
-    const pageMemoryHit = await db.findTranslationMemory(text, sourceLang, targetLang);
-    if (pageMemoryHit?.translation) {
-      try {
-        requireUsableTranslation(text, pageMemoryHit.translation, "saved long-page translation memory");
-        console.log(`[LONG_TRANSLATION_PAGE_MEMORY_HIT] ${sourceLang}->${targetLang}`);
+  const pageMemoryHit = await db.findTranslationMemory(text, sourceLang, targetLang);
+  if (pageMemoryHit?.translation) {
+    try {
+      requireUsableTranslation(text, pageMemoryHit.translation, "saved long-page translation memory");
+      const dictionarySafe = !hasVerifiedMatches ||
+        preservesVerifiedDictionaryTranslations(chunks, pageMemoryHit.translation, dictionary);
+      if (dictionarySafe) {
+        console.log(`[LONG_TRANSLATION_PAGE_MEMORY_HIT] ${sourceLang}->${targetLang} dictionary_matches=${Object.keys(dictionary).length}`);
         return pageMemoryHit.translation;
-      } catch (qualityError) {
-        console.warn(`[LONG_TRANSLATION_PAGE_MEMORY_REJECTED] ${sourceLang}->${targetLang}; suspicious saved output ignored`);
-        await db.deleteTranslationMemory(text, sourceLang, targetLang);
       }
+      console.log(`[LONG_TRANSLATION_PAGE_MEMORY_BYPASSED] newly verified dictionary terms were missing`);
+    } catch (qualityError) {
+      console.warn(`[LONG_TRANSLATION_PAGE_MEMORY_REJECTED] ${sourceLang}->${targetLang}; suspicious saved output ignored`);
+      await db.deleteTranslationMemory(text, sourceLang, targetLang);
     }
-  } else {
-    console.log(`[LONG_TRANSLATION_PAGE_MEMORY_BYPASSED] verified_dictionary_matches=${Object.keys(dictionary).length}`);
   }
 
   const translated = [];
