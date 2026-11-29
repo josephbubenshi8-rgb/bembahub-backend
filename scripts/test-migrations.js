@@ -237,9 +237,19 @@ async function main() {
       userId: null,
     });
 
+    const { rows: memoryCountBeforeRead } = await pool.query(
+      "SELECT usage_count FROM translation_memory WHERE source_lang='eng' AND target_lang='bem' AND source_text_key=$1",
+      [priorityKey]
+    );
+    const inspectedMemory = await findTranslationMemory(priorityPhrase, "eng", "bem", { touch: false });
+    assert.equal(inspectedMemory?.usageCount, memoryCountBeforeRead[0]?.usage_count,
+      "a cache inspection that may be bypassed must not increment usage");
+
     const memory = await findTranslationMemory(priorityPhrase, "eng", "bem");
     assert.equal(memory?.translation, "Verified translation",
       "verified dictionary output should replace stale memory and resist later AI overwrites");
+    assert.equal(memory?.usageCount, memoryCountBeforeRead[0]?.usage_count + 1,
+      "an accepted memory hit should increment usage exactly once");
 
     const { rows: storedMemory } = await pool.query(
       "SELECT target_text, source FROM translation_memory WHERE source_lang='eng' AND target_lang='bem' AND source_text_key=$1",
