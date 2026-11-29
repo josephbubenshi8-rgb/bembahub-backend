@@ -25,6 +25,11 @@ const protectedSample = protectDictionaryTerms("Water, water and AMENSHI!", {
 });
 assert.equal(protectedSample.replacements.length, 3, "repeated verified words each need their own marker");
 assert.equal(validateProtectedMarkers(protectedSample.text, protectedSample.markers), true);
+const markerCollision = protectDictionaryTerms("⟦K1⟧ Water", {
+  water: { translation: "Amenshi" },
+});
+assert.equal(markerCollision.markers[0], "⟦K2⟧",
+  "generated placeholders must not collide with text already present in the source");
 assert.equal(
   restoreProtectedTerms(protectedSample.text, protectedSample.replacements),
   "Amenshi, Amenshi and Amenshi!",
@@ -73,6 +78,15 @@ assert.equal(
   ),
   false,
   "a dictionary translation inside a different word must not count as a cache match"
+);
+assert.equal(
+  preservesVerifiedDictionaryTranslations(
+    ["Water is clean. Water is needed."],
+    "Amenshi is needed. Amenshi is clean.",
+    cacheDictionary
+  ),
+  false,
+  "a cached translation with dictionary terms in a different order must be bypassed"
 );
 
 
