@@ -4,11 +4,47 @@ import {
   pool,
   initSchema,
   findVerifiedWordMatch,
+  findVerifiedWordMatches,
   findWordMatch,
   listAllDictionaryEntries,
   findTranslationMemory,
   recordTranslationMemory,
 } from "../db.js";
+import {
+  protectDictionaryTerms,
+  restoreProtectedTerms,
+  validateProtectedMarkers,
+} from "../translation-text.js";
+
+// Context-preserving dictionary placeholders must survive AI translation
+// exactly once and in source order, then restore the verified Bemba terms.
+const protectedSample = protectDictionaryTerms("Water, water and AMENSHI!", {
+  water: { translation: "Amenshi" },
+  amenshi: { translation: "Amenshi" },
+});
+assert.equal(protectedSample.replacements.length, 3, "repeated verified words each need their own marker");
+assert.equal(validateProtectedMarkers(protectedSample.text, protectedSample.markers), true);
+assert.equal(
+  restoreProtectedTerms(protectedSample.text, protectedSample.replacements),
+  "Amenshi, Amenshi and Amenshi!",
+  "restoring placeholders must preserve punctuation, spaces, and repeated dictionary terms"
+);
+assert.equal(
+  validateProtectedMarkers(protectedSample.markers.slice().reverse().join(" "), protectedSample.markers),
+  false,
+  "reordered placeholders must be rejected"
+);
+assert.equal(
+  validateProtectedMarkers(protectedSample.markers.slice(1).join(" "), protectedSample.markers),
+  false,
+  "missing placeholders must be rejected"
+);
+assert.throws(
+  () => restoreProtectedTerms(protectedSample.markers[0], protectedSample.replacements),
+  /did not preserve every verified dictionary placeholder/,
+  "incomplete provider output must never silently lose a verified word"
+);
+
 
 async function main() {
   await initSchema();
@@ -81,6 +117,31 @@ async function main() {
     assert.equal(translationSearch.total, 1, "search must match the translated text as well as the source text");
   } finally {
     await pool.query("DELETE FROM words WHERE contrib='admin-dictionary-view-test'");
+  }
+
+  // Batch lookup must work for both English→Bemba and Bemba→English rows.
+  try {
+    await pool.query(
+      "INSERT INTO words (en,bm,source_lang,target_lang,status,contrib) " +
+      "VALUES ('knownalpha','Icibemba A','eng','bem','verified','long-translation-batch-test'), " +
+      "('knownbeta','Icibemba B','eng','bem','verified','long-translation-batch-test'), " +
+      "('umuntu','person','bem','eng','verified','long-translation-batch-test')"
+    );
+    const forward = await findVerifiedWordMatches(
+      ["knownalpha", "unknownword", "knownbeta", "knownalpha"], "eng", "bem"
+    );
+    assert.equal(forward.knownalpha?.translation, "Icibemba A");
+    assert.equal(forward.knownbeta?.translation, "Icibemba B");
+    assert.equal(forward.unknownword, undefined);
+
+    const reverse = await findVerifiedWordMatches(
+      ["umuntu", "unknownbemba"], "bem", "eng"
+    );
+    assert.equal(reverse.umuntu?.translation, "person",
+      "Bemba→English must use the source/target language pair, not fixed en/bm language assumptions");
+    assert.equal(reverse.unknownbemba, undefined);
+  } finally {
+    await pool.query("DELETE FROM words WHERE contrib='long-translation-batch-test'");
   }
 
   // Regression test: exact verified dictionary entries must outrank stale AI
