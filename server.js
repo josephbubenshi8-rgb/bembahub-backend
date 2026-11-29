@@ -848,7 +848,7 @@ async function translateLongText(text, sourceLang, targetLang) {
 
   return {
     translation: translated.join("\n\n"),
-    source: usedAI ? "ai" : usedDictionary ? "dictionary" : usedMemory ? "memory" : "ai",
+    source: usedAI ? "ai" : usedDictionary && !usedMemory ? "dictionary" : "memory",
   };
 }
 
@@ -897,11 +897,11 @@ app.post("/translate", optionalAuth, rateLimit("translate", 60, 60_000), asyncRo
         // cache/provider chunk slipped through, return a clean error instead
         // of presenting clearly corrupted text as a successful translation.
         requireUsableTranslation(text, pageTranslation, "assembled long-page translation");
-        // Long-page AI output belongs in translation memory, not the word dictionary.
+        // Long-page results belong in translation memory, never as dictionary headwords.
         // Recording once here also counts an accepted page-cache hit exactly once.
         db.recordTranslationMemory({
           sourceText: text.trim(), targetText: pageTranslation,
-          sourceLang, targetLang, source: "ai_long_page",
+          sourceLang, targetLang, source: pageResult.source === "dictionary" ? "dictionary" : "ai_long_page",
           userId: req.user ? req.user.id : null,
         }).catch((e) => console.error("[long-page-memory-save]", e));
         const source = pageResult.source || "ai";
