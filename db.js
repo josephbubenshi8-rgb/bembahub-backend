@@ -349,7 +349,7 @@ function normalizeMemoryText(text) {
   return (text || "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
-export async function findTranslationMemory(text, sourceLang, targetLang) {
+export async function findTranslationMemory(text, sourceLang, targetLang, options = {}) {
   const clean = (text || "").trim();
   const key = normalizeMemoryText(clean);
   if (!clean || !key || !isValidLang(sourceLang) || !isValidLang(targetLang)) return null;
@@ -362,14 +362,20 @@ export async function findTranslationMemory(text, sourceLang, targetLang) {
   );
   if (!rows[0]) return null;
 
-  const { rows: updated } = await pool.query(
-    `UPDATE translation_memory
-     SET usage_count=usage_count+1, last_used_at=now(), updated_at=now()
-     WHERE id=$1
-     RETURNING *`,
-    [rows[0].id]
-  );
-  const row = updated[0] || rows[0];
+  let row = rows[0];
+  // Long-page translation checks a cached result before deciding whether new
+  // verified dictionary terms require a fresh translation. Do not count a
+  // cache entry as used until the caller actually accepts it.
+  if (options.touch !== false) {
+    const { rows: updated } = await pool.query(
+      `UPDATE translation_memory
+       SET usage_count=usage_count+1, last_used_at=now(), updated_at=now()
+       WHERE id=$1
+       RETURNING *`,
+      [rows[0].id]
+    );
+    row = updated[0] || rows[0];
+  }
 
   return {
     translation: row.target_text,
