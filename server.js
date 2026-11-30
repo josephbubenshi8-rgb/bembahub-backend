@@ -700,7 +700,10 @@ async function aiTranslate(text, srcLang, tgtLang, options = {}) {
     const provider = configured[index];
     const providerStartedAt = Date.now();
     try {
-      const translation = await callSelectedAIProvider(provider, text, srcLang, tgtLang, label, prompt, placeholderInstruction);
+      const translation = await callSelectedAIProvider(
+        provider, text, srcLang, tgtLang, label, prompt,
+        `${dialectInstruction}${placeholderInstruction}`
+      );
       if (protectedMarkers.length && !validateProtectedMarkers(translation, protectedMarkers)) {
         throw new Error("Provider did not preserve all verified dictionary placeholders.");
       }
