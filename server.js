@@ -747,7 +747,7 @@ async function translateLongText(text, sourceLang, targetLang) {
       console.log(`[LONG_TRANSLATION_PAGE_MEMORY_BYPASSED] newly verified dictionary terms were missing`);
     } catch (qualityError) {
       console.warn(`[LONG_TRANSLATION_PAGE_MEMORY_REJECTED] ${sourceLang}->${targetLang}; suspicious saved output ignored`);
-      await db.deleteTranslationMemory(text, sourceLang, targetLang);
+      // Preserve the saved translation-memory row; bypass it for this request only.
     }
   }
 
@@ -828,7 +828,7 @@ async function translateLongText(text, sourceLang, targetLang) {
           console.log(`[LONG_TRANSLATION_MEMORY_HIT] ${i + 1}/${chunks.length}`);
         } catch (qualityError) {
           console.warn(`[LONG_TRANSLATION_MEMORY_QUALITY_REJECTED] ${sourceLang}->${targetLang}; chunk=${i + 1}/${chunks.length}`);
-          await db.deleteTranslationMemory(chunk, sourceLang, targetLang);
+          // Preserve the saved section row; bypass it for this request only.
         }
       }
 
@@ -952,7 +952,7 @@ app.post("/translate", optionalAuth, rateLimit("translate", 60, 60_000), asyncRo
       return res.json(memoryHit);
     } catch (qualityError) {
       console.warn(`[TRANSLATION_MEMORY_QUALITY_REJECTED] ${sourceLang}->${targetLang}; suspicious saved output ignored`);
-      await db.deleteTranslationMemory(text, sourceLang, targetLang);
+      // Preserve the saved translation-memory row; bypass it for this request only.
     }
   }
 
