@@ -283,6 +283,31 @@ export async function findVerifiedWordMatch(text, sourceLang, targetLang) {
   };
 }
 
+
+// Batch exact verified lookup for long-text translation. The words table keeps
+// source text in en and target text in bm for every language pair.
+export async function findVerifiedWordMatches(texts, sourceLang, targetLang) {
+  if (!Array.isArray(texts) || !isValidLang(sourceLang) || !isValidLang(targetLang)) return {};
+  const keys = [...new Set(texts.map((value) => String(value || "").trim().toLowerCase()).filter(Boolean))];
+  if (!keys.length) return {};
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (LOWER(TRIM(en))) * FROM words
+     WHERE status='verified' AND source_lang=$1 AND target_lang=$2
+       AND LOWER(TRIM(en)) = ANY($3::text[])
+     ORDER BY LOWER(TRIM(en)), id ASC`,
+    [sourceLang, targetLang, keys]
+  );
+  return Object.fromEntries(rows.map((word) => [String(word.en).trim().toLowerCase(), {
+    translation: word.bm,
+    source: "dictionary",
+    confidence: word.confidence_score,
+    wordId: word.id,
+    pron: word.pron || undefined,
+    label: `Verified — BembaHub dictionary${word.contrib ? " · " + word.contrib : ""}`,
+  }]));
+}
+
+
 // Looks up an existing exact translation. Verified entries are returned first,
 // followed by unverified cached entries; rejected entries are never returned.
 // Pass { skipVerified: true } only after findVerifiedWordMatch has already run.
@@ -324,7 +349,7 @@ function normalizeMemoryText(text) {
   return (text || "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
-export async function findTranslationMemory(text, sourceLang, targetLang) {
+export async function findTranslationMemory(text, sourceLang, targetLang, options = {}) {
   const clean = (text || "").trim();
   const key = normalizeMemoryText(clean);
   if (!clean || !key || !isValidLang(sourceLang) || !isValidLang(targetLang)) return null;
@@ -337,14 +362,20 @@ export async function findTranslationMemory(text, sourceLang, targetLang) {
   );
   if (!rows[0]) return null;
 
-  const { rows: updated } = await pool.query(
-    `UPDATE translation_memory
-     SET usage_count=usage_count+1, last_used_at=now(), updated_at=now()
-     WHERE id=$1
-     RETURNING *`,
-    [rows[0].id]
-  );
-  const row = updated[0] || rows[0];
+  let row = rows[0];
+  // Long-page translation checks a cached result before deciding whether new
+  // verified dictionary terms require a fresh translation. Do not count a
+  // cache entry as used until the caller actually accepts it.
+  if (options.touch !== false) {
+    const { rows: updated } = await pool.query(
+      `UPDATE translation_memory
+       SET usage_count=usage_count+1, last_used_at=now(), updated_at=now()
+       WHERE id=$1
+       RETURNING *`,
+      [rows[0].id]
+    );
+    row = updated[0] || rows[0];
+  }
 
   return {
     translation: row.target_text,

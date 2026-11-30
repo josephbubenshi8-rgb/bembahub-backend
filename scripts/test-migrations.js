@@ -4,11 +4,91 @@ import {
   pool,
   initSchema,
   findVerifiedWordMatch,
+  findVerifiedWordMatches,
   findWordMatch,
   listAllDictionaryEntries,
   findTranslationMemory,
   recordTranslationMemory,
 } from "../db.js";
+import {
+  protectDictionaryTerms,
+  restoreProtectedTerms,
+  validateProtectedMarkers,
+  preservesVerifiedDictionaryTranslations,
+} from "../translation-text.js";
+
+// Context-preserving dictionary placeholders must survive AI translation
+// exactly once and in source order, then restore the verified Bemba terms.
+const protectedSample = protectDictionaryTerms("Water, water and AMENSHI!", {
+  water: { translation: "Amenshi" },
+  amenshi: { translation: "Amenshi" },
+});
+assert.equal(protectedSample.replacements.length, 3, "repeated verified words each need their own marker");
+assert.equal(validateProtectedMarkers(protectedSample.text, protectedSample.markers), true);
+const markerCollision = protectDictionaryTerms("⟦K1⟧ Water", {
+  water: { translation: "Amenshi" },
+});
+assert.equal(markerCollision.markers[0], "⟦K2⟧",
+  "generated placeholders must not collide with text already present in the source");
+assert.equal(
+  restoreProtectedTerms(protectedSample.text, protectedSample.replacements),
+  "Amenshi, Amenshi and Amenshi!",
+  "restoring placeholders must preserve punctuation, spaces, and repeated dictionary terms"
+);
+assert.equal(
+  validateProtectedMarkers(protectedSample.markers.slice().reverse().join(" "), protectedSample.markers),
+  false,
+  "reordered placeholders must be rejected"
+);
+assert.equal(
+  validateProtectedMarkers(protectedSample.markers.slice(1).join(" "), protectedSample.markers),
+  false,
+  "missing placeholders must be rejected"
+);
+assert.throws(
+  () => restoreProtectedTerms(protectedSample.markers[0], protectedSample.replacements),
+  /did not preserve every verified dictionary placeholder/,
+  "incomplete provider output must never silently lose a verified word"
+);
+
+const cacheDictionary = { water: { translation: "Amenshi" } };
+assert.equal(
+  preservesVerifiedDictionaryTranslations(
+    ["Water is clean. Water is needed."],
+    "Amenshi is clean. Amenshi is needed.",
+    cacheDictionary
+  ),
+  true,
+  "a cached page is reusable when every verified translation appears in order"
+);
+assert.equal(
+  preservesVerifiedDictionaryTranslations(
+    ["Water is clean. Water is needed."],
+    "Water is clean. Water is needed.",
+    cacheDictionary
+  ),
+  false,
+  "an old AI-only cache must be bypassed when it lacks verified dictionary words"
+);
+assert.equal(
+  preservesVerifiedDictionaryTranslations(
+    ["Water is clean."],
+    "The Amenshiwe is clean.",
+    cacheDictionary
+  ),
+  false,
+  "a dictionary translation inside a different word must not count as a cache match"
+);
+assert.equal(
+  preservesVerifiedDictionaryTranslations(
+    ["Water then food."],
+    "Ifilyo then Amenshi.",
+    { water: { translation: "Amenshi" }, food: { translation: "Ifilyo" } }
+  ),
+  false,
+  "a cached translation with different dictionary terms in a different order must be bypassed"
+);
+
 
 async function main() {
   await initSchema();
@@ -83,6 +163,31 @@ async function main() {
     await pool.query("DELETE FROM words WHERE contrib='admin-dictionary-view-test'");
   }
 
+  // Batch lookup must work for both English→Bemba and Bemba→English rows.
+  try {
+    await pool.query(
+      "INSERT INTO words (en,bm,source_lang,target_lang,status,contrib) " +
+      "VALUES ('bhtestknownalpha2026','Icibemba A','eng','bem','verified','long-translation-batch-test'), " +
+      "('bhtestknownbeta2026','Icibemba B','eng','bem','verified','long-translation-batch-test'), " +
+      "('bhtestbembaword2026','person','bem','eng','verified','long-translation-batch-test')"
+    );
+    const forward = await findVerifiedWordMatches(
+      ["bhtestknownalpha2026", "unknownword", "bhtestknownbeta2026", "bhtestknownalpha2026"], "eng", "bem"
+    );
+    assert.equal(forward.bhtestknownalpha2026?.translation, "Icibemba A");
+    assert.equal(forward.bhtestknownbeta2026?.translation, "Icibemba B");
+    assert.equal(forward.unknownword, undefined);
+
+    const reverse = await findVerifiedWordMatches(
+      ["bhtestbembaword2026", "unknownbemba"], "bem", "eng"
+    );
+    assert.equal(reverse.bhtestbembaword2026?.translation, "person",
+      "Bemba→English must use the source/target language pair, not fixed en/bm language assumptions");
+    assert.equal(reverse.unknownbemba, undefined);
+  } finally {
+    await pool.query("DELETE FROM words WHERE contrib='long-translation-batch-test'");
+  }
+
   // Regression test: exact verified dictionary entries must outrank stale AI
   // translation memory, and a later AI save must not overwrite that trusted value.
   const priorityPhrase = "BembaHub verified priority regression sample";
@@ -132,9 +237,19 @@ async function main() {
       userId: null,
     });
 
+    const { rows: memoryCountBeforeRead } = await pool.query(
+      "SELECT usage_count FROM translation_memory WHERE source_lang='eng' AND target_lang='bem' AND source_text_key=$1",
+      [priorityKey]
+    );
+    const inspectedMemory = await findTranslationMemory(priorityPhrase, "eng", "bem", { touch: false });
+    assert.equal(inspectedMemory?.usageCount, memoryCountBeforeRead[0]?.usage_count,
+      "a cache inspection that may be bypassed must not increment usage");
+
     const memory = await findTranslationMemory(priorityPhrase, "eng", "bem");
     assert.equal(memory?.translation, "Verified translation",
       "verified dictionary output should replace stale memory and resist later AI overwrites");
+    assert.equal(memory?.usageCount, memoryCountBeforeRead[0]?.usage_count + 1,
+      "an accepted memory hit should increment usage exactly once");
 
     const { rows: storedMemory } = await pool.query(
       "SELECT target_text, source FROM translation_memory WHERE source_lang='eng' AND target_lang='bem' AND source_text_key=$1",
